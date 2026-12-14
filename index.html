@@ -1944,6 +1944,7 @@ Tabs.dashboard = {
     const open = this.presuOpen === cid;
     return `<div class="card"><h2>Pedido de insumos ${esc(campo.nombre)} <span class="muted small">${esc(B.fuente || '')} · ${fdate(B.fecha)} · cantidades estimadas, sin precio</span><span class="spacer"></span><button class="btn sm" onclick="Tabs.dashboard.presuOpen=${open ? 'null' : `'${cid}'`};App.render()">${open ? 'Ocultar labores previstas' : 'Ver labores previstas'}</button> <button class="btn sm danger solo-edit" onclick="Tabs.dashboard.presuQuitar('${cid}')">Quitar</button></h2>
       ${open && B.labores ? `<div class="note" style="margin-bottom:8px">${B.labores.map(l => `<div><b>${mesLabel(l.mes)}:</b> ${esc(l.detalle)}</div>`).join('')}</div>` : ''}
+      ${open && B.plan ? this.renderPlanSiembra([[cid, B]]) : ''}
       <div class="tablewrap"><table class="t compact"><thead><tr><th>Categoría</th><th>Producto (según pedido)</th><th>Un.</th>${meses.map(m => `<th class="num">${mesLabel(m)}</th>`).join('')}<th class="num">Pedido total</th><th class="num">Remitido al depósito</th><th class="num">Usado en OT</th><th class="num">% usado</th></tr></thead><tbody>
       ${rows.map(r => { const p = r.usado / (r.total || 1); return `<tr><td class="small">${esc(r.categoria)}</td><td><b>${esc(r.producto)}</b></td><td>${esc(r.unidad)}</td>${meses.map(m => `<td class="num">${r.meses[m] ? fmt(r.meses[m], 1) : ''}</td>`).join('')}<td class="num"><b>${fmt(r.total, 1)}</b></td><td class="num">${r.remitido ? fmt(r.remitido, 1) : '—'}</td><td class="num">${r.usado ? fmt(r.usado, 1) : '—'}</td><td class="num ${r.usado > r.total * 1.05 ? 'neg' : ''}">${r.usado ? pct(p, 0) : ''}</td></tr>`; }).join('')}
       </tbody></table></div>
@@ -1952,7 +1953,8 @@ Tabs.dashboard = {
   renderPresupuestos() {
     const PR = (S.campania.proyeccion || {}).presupuestos || {}; const ids = Object.keys(PR); if (!ids.length) return '';
     const mesHoy = hoy().slice(0, 7);
-    return ids.map(cid => { const B = PR[cid], campo = Store.campo(cid) || { nombre: '?' }; if (B.tipo === 'pedido') return this.renderPedido(cid, B); const R = this.presuReal(cid, B);
+    const pedidos = ids.filter(cid => PR[cid].tipo === 'pedido').map(cid => [cid, PR[cid]]);
+    return (pedidos.length > 1 ? this.renderPedidoTotal(pedidos) : '') + ids.map(cid => { const B = PR[cid], campo = Store.campo(cid) || { nombre: '?' }; if (B.tipo === 'pedido') return this.renderPedido(cid, B); const R = this.presuReal(cid, B);
       const meses = B.meses.slice().sort((a, b) => a.mes.localeCompare(b.mes)); const mesesReal = Object.keys(R.mes).filter(m => !meses.some(x => x.mes === m)).sort(); const todos = [...meses.map(x => x.mes), ...mesesReal].sort();
       const presHasta = sum(meses.filter(x => x.mes <= mesHoy), x => x.total); let accP = 0, accR = 0;
       const open = this.presuOpen === cid;
@@ -1979,6 +1981,58 @@ Tabs.dashboard = {
         ${B.items.map(it => `<tr><td class="nowrap">${mesLabel(it[0])}</td><td>${esc(it[1])}</td><td class="small">${esc(it[2])}</td><td class="small">${it[3].map(g => (B.grupos.find(x => x.id === g) || {}).nombre || g).join(', ')}</td><td class="num">${fmt(it[4], 1)}</td><td>${esc(it[5])}</td><td class="num">${fmt(it[6], 2)}</td><td class="num">${fmt(it[7])}</td></tr>`).join('')}
         </tbody></table></div>` : ''}
       <p class="muted small" style="margin-top:8px">Real = insumos de las OT (a precio de remito matcheado o estimado) + labores con monto, de los lotes de ${esc(campo.nombre)}. El presupuesto no incluye cosecha, alquiler ni gastos de comercialización.</p></div>`; }).join('');
+  },
+  /* plan de siembra del asesor (lotes, cultivo, material) con totales por cultivo */
+  renderPlanSiembra(pedidos) {
+    const filas = []; pedidos.forEach(([cid, B]) => (B.plan || []).forEach(p => filas.push({ campo: (Store.campo(cid) || { nombre: '?' }).nombre, ...p })));
+    if (!filas.length) return '';
+    const cult = {}; filas.forEach(f => { cult[f.cultivo] = cult[f.cultivo] || { has: 0, campos: {} }; cult[f.cultivo].has += num(f.has); cult[f.cultivo].campos[f.campo] = (cult[f.cultivo].campos[f.campo] || 0) + num(f.has); });
+    const campos = [...new Set(filas.map(f => f.campo))]; const tot = sum(filas, f => f.has), conCult = sum(filas.filter(f => !/BARBECHO/i.test(f.cultivo)), f => f.has), inv = sum(filas.filter(f => f.invierno && f.invierno !== '—'), f => f.has);
+    const monte = sum(pedidos, ([, B]) => num(B.monte_has));
+    return `<h4 style="margin-top:10px">Plan de siembra 26/27 <span class="muted small">superficies sembrables, con isletas descontadas</span></h4>
+      <div class="grid2"><div class="tablewrap"><table class="t compact"><thead><tr>${campos.length > 1 ? '<th>Campo</th>' : ''}<th>Lote</th><th class="num">Has</th><th>Cultivo de verano</th><th>Material</th><th>Siembra</th><th>Invierno</th></tr></thead><tbody>
+      ${filas.map(f => `<tr>${campos.length > 1 ? `<td>${esc(f.campo)}</td>` : ''}<td>L ${esc(f.lote)}</td><td class="num">${fmt(f.has, 0)}</td><td>${esc(f.cultivo)}</td><td class="small">${esc(f.material)}</td><td>${esc(f.siembra)}</td><td class="small">${esc(f.invierno)}</td></tr>`).join('')}
+      </tbody><tfoot><tr>${campos.length > 1 ? '<td></td>' : ''}<td>Total laborable</td><td class="num">${fmt(tot, 0)}</td><td colspan="4" class="small">${fmt(conCult, 0)} ha con cultivo de verano · ${fmt(inv, 0)} ha con cultivo de invierno${monte ? ` · monte ${fmt(monte, 0)} ha · total campo ${fmt(tot + monte, 0)} ha` : ''}</td></tr></tfoot></table></div>
+      <div class="tablewrap"><table class="t compact"><thead><tr><th>Cultivo de verano</th>${campos.length > 1 ? campos.map(c => `<th class="num">${esc(c)}</th>`).join('') : ''}<th class="num">Has</th><th class="num">%</th></tr></thead><tbody>
+      ${Object.entries(cult).sort((a, b) => b[1].has - a[1].has).map(([c, x]) => `<tr><td><b>${esc(c)}</b></td>${campos.length > 1 ? campos.map(k => `<td class="num">${x.campos[k] ? fmt(x.campos[k], 0) : ''}</td>`).join('') : ''}<td class="num"><b>${fmt(x.has, 0)}</b></td><td class="num">${pct(x.has / tot, 0)}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td>Total</td>${campos.length > 1 ? campos.map(k => `<td class="num">${fmt(sum(filas.filter(f => f.campo === k), f => f.has), 0)}</td>`).join('') : ''}<td class="num">${fmt(tot, 0)}</td><td class="num">100 %</td></tr></tfoot></table></div></div>`;
+  },
+  /* total de todos los pedidos mensualizados (ej. San Antonio + El Durazno) */
+  renderPedidoTotal(pedidos) {
+    const camp = pedidos.map(([cid]) => ({ cid, nombre: (Store.campo(cid) || { nombre: '?' }).nombre, lotes: Store.lotesDe(cid) }));
+    const meses = [...new Set(pedidos.flatMap(([, B]) => B.items.map(i => i.mes)))].sort();
+    const match = (nombre, keys) => { const n = (nombre || '').toUpperCase(); return (keys || []).some(k => new RegExp(k, 'i').test(n)); };
+    const lotesIds = new Set(camp.flatMap(c => c.lotes.map(l => l.id))); const cids = new Set(camp.map(c => c.cid));
+    const usado = keys => { let t = 0; S.ordenes.forEach(o => { const ols = S.orden_lotes.filter(x => x.orden_id === o.id); const hasO = sum(ols, x => x.has); if (!hasO) return; const f = sum(ols.filter(ol => lotesIds.has(ol.lote_id)), x => x.has) / hasO; if (!f) return; S.orden_insumos.filter(x => x.orden_id === o.id && match((Store.insumo(x.insumo_id) || {}).nombre, keys)).forEach(x => t += num(x.cantidad) * f); }); return t; };
+    const remitido = keys => sum(S.movimientos_stock.filter(m => cids.has(m.campo_id) && m.cantidad > 0 && match((Store.insumo(m.insumo_id) || {}).nombre, keys)), m => m.cantidad);
+    const prods = {}, porMes = {};
+    pedidos.forEach(([cid, B]) => B.items.forEach(i => { const k = i.producto; const pr = prods[k] = prods[k] || { producto: k, categoria: i.categoria, unidad: i.unidad, keys: i.keys, meses: {}, campos: {}, total: 0 }; const q = num(i.cantidad);
+      pr.meses[i.mes] = (pr.meses[i.mes] || 0) + q; pr.campos[cid] = (pr.campos[cid] || 0) + q; pr.total += q;
+      const pm = porMes[i.mes + '|' + k] = porMes[i.mes + '|' + k] || { mes: i.mes, producto: k, categoria: i.categoria, unidad: i.unidad, campos: {}, total: 0, envase: ((B.envases || {})[i.mes + '|' + k]) || '' }; pm.campos[cid] = (pm.campos[cid] || 0) + q; pm.total += q; }));
+    const ordCat = ['Semilla', 'Fertilizante', 'Herbicida', 'Insecticida', 'Fungicida', 'Coadyuvante']; const oc = c => { const i = ordCat.indexOf(c); return i < 0 ? 99 : i; };
+    const rows = Object.values(prods).sort((a, b) => oc(a.categoria) - oc(b.categoria) || a.producto.localeCompare(b.producto)).map(pr => ({ ...pr, usado: usado(pr.keys), remitido: remitido(pr.keys) }));
+    const pm = Object.values(porMes).sort((a, b) => a.mes.localeCompare(b.mes) || oc(a.categoria) - oc(b.categoria));
+    const resMes = meses.map(m => { const it = pm.filter(x => x.mes === m); return { m, sem: it.filter(x => x.categoria === 'Semilla'), urea: sum(it.filter(x => /UREA/i.test(x.producto)), x => x.total), fit: it.filter(x => !['Semilla', 'Fertilizante'].includes(x.categoria)).length, lab: ((pedidos[0][1].labores || []).find(l => l.mes === m) || {}).detalle || '' }; });
+    const B0 = pedidos[0][1]; const open = this.presuOpen === 'TOTAL'; const nombres = camp.map(c => c.nombre).join(' + ');
+    const totSem = sum(rows.filter(r => r.categoria === 'Semilla'), r => r.total), totUrea = sum(rows.filter(r => /UREA/i.test(r.producto)), r => r.total), hasPlan = sum(pedidos, ([, B]) => num(B.has));
+    return `<div class="card"><h2>Pedido de insumos total · ${esc(nombres)} <span class="muted small">${esc(B0.fuente || '')} · ${fdate(B0.fecha)} · cantidades estimadas, sin precio</span><span class="spacer"></span><button class="btn sm" onclick="Tabs.dashboard.presuOpen=${open ? 'null' : `'TOTAL'`};App.render()">${open ? 'Ocultar detalle por mes y plan' : 'Ver detalle por mes y plan de siembra'}</button></h2>
+      <div class="kpis">
+        <div class="kpi"><div class="l">Superficie laborable</div><div class="v">${fmt(hasPlan, 0)} ha</div><div class="s">${camp.map(c => `${esc(c.nombre)} ${fmt(num((pedidos.find(p => p[0] === c.cid) || [])[1].has), 0)}`).join(' · ')}</div></div>
+        <div class="kpi"><div class="l">Semilla</div><div class="v">${fmt(totSem, 1)} bolsas</div><div class="s">${rows.filter(r => r.categoria === 'Semilla').map(r => `${esc(r.producto)} ${fmt(r.total, 1)}`).join(' · ')}</div></div>
+        <div class="kpi"><div class="l">Urea</div><div class="v">${fmt(totUrea / 1000, 1)} t</div><div class="s">${resMes.filter(x => x.urea).map(x => `${mesLabel(x.m)} ${fmt(x.urea / 1000, 1)} t`).join(' · ')}</div></div>
+        <div class="kpi"><div class="l">Fitosanitarios y coadyuvantes</div><div class="v">${rows.filter(r => !['Semilla', 'Fertilizante'].includes(r.categoria)).length} productos</div><div class="s">${resMes.map(x => `${mesLabel(x.m)} ${x.fit}`).join(' · ')}</div></div>
+      </div>
+      <div class="tablewrap" style="margin-top:10px"><table class="t compact"><thead><tr><th>Categoría</th><th>Producto</th><th>Un.</th>${meses.map(m => `<th class="num">${mesLabel(m)}</th>`).join('')}${camp.map(c => `<th class="num">${esc(c.nombre)}</th>`).join('')}<th class="num">Total pedido</th><th class="num">Remitido</th><th class="num">Usado en OT</th><th class="num">% usado</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td class="small">${esc(r.categoria)}</td><td><b>${esc(r.producto)}</b></td><td>${esc(r.unidad)}</td>${meses.map(m => `<td class="num">${r.meses[m] ? fmt(r.meses[m], 1) : ''}</td>`).join('')}${camp.map(c => `<td class="num">${r.campos[c.cid] ? fmt(r.campos[c.cid], 1) : ''}</td>`).join('')}<td class="num"><b>${fmt(r.total, 1)}</b></td><td class="num">${r.remitido ? fmt(r.remitido, 1) : '—'}</td><td class="num">${r.usado ? fmt(r.usado, 1) : '—'}</td><td class="num ${r.usado > r.total * 1.05 ? 'neg' : ''}">${r.usado ? pct(r.usado / r.total, 0) : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${open ? `<h4 style="margin-top:12px">Resumen por mes</h4><div class="tablewrap"><table class="t compact"><thead><tr><th>Mes</th><th>Labores</th><th>Semilla</th><th class="num">Urea</th><th class="num">Fitos y coad.</th></tr></thead><tbody>
+        ${resMes.map(x => `<tr><td class="nowrap"><b>${mesLabel(x.m)}</b></td><td class="small">${esc(x.lab)}</td><td class="small">${x.sem.map(s => `${esc(s.producto)}: ${esc(s.envase || fmt(s.total, 1) + ' bolsas')}`).join('<br>') || '—'}</td><td class="num">${x.urea ? fmt(x.urea / 1000, 1) + ' t' : '—'}</td><td class="num">${x.fit} productos</td></tr>`).join('')}
+        </tbody></table></div>
+        <h4 style="margin-top:12px">Detalle por mes · envases a pedir</h4><div class="tablewrap"><table class="t compact"><thead><tr><th>Mes</th><th>Categoría</th><th>Producto</th><th>Un.</th>${camp.map(c => `<th class="num">${esc(c.nombre)}</th>`).join('')}<th class="num">Total</th><th>Envases</th></tr></thead><tbody>
+        ${pm.map(x => `<tr><td class="nowrap">${mesLabel(x.mes)}</td><td class="small">${esc(x.categoria)}</td><td>${esc(x.producto)}</td><td>${esc(x.unidad)}</td>${camp.map(c => `<td class="num">${x.campos[c.cid] ? fmt(x.campos[c.cid], 1) : '—'}</td>`).join('')}<td class="num"><b>${fmt(x.total, 1)}</b></td><td class="nowrap">${esc(x.envase)}</td></tr>`).join('')}
+        </tbody></table></div>
+        ${this.renderPlanSiembra(pedidos)}` : ''}
+      <p class="muted small" style="margin-top:8px">Suma de los pedidos de ${esc(nombres)}. Envases redondeados hacia arriba sobre el total de ambos campos, según el pedido. Las cantidades son estimadas: se ajustan con los monitoreos y con el stock en galpón. No incluye centenos ni coberturas de invierno.</p></div>`;
   },
   async presuQuitar(cid) { if (!confirm('¿Quitar el presupuesto cargado de este campo?')) return; const P = { ...(S.campania.proyeccion || {}) }; P.presupuestos = { ...(P.presupuestos || {}) }; delete P.presupuestos[cid]; await UI.run(async () => { await Store.saveCampania({ proyeccion: P }); App.render(); }, 'Presupuesto quitado'); },
 };
