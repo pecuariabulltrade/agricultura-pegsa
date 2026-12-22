@@ -1288,9 +1288,13 @@ Tabs.labores = {
   filtro: { estado: 'todas', campo: '', cc_ap: '' },
   tcSugerido(fecha) { if (!fecha) return null; const c = S.cotizaciones.filter(x => x.fecha <= fecha && num(x.dolar_venta) > 0).pop(); return c ? num(c.dolar_venta) : null; },
   rows() {
+    const nomAp = r => String((Store.contratista(r.lb.contratista_id) || {}).nombre || '');
     return S.labores.map(lb => { const ol = S.orden_lotes.find(x => x.id === lb.orden_lote_id) || {}; const o = Store.orden(lb.orden_id) || {}; const l = Store.lote(ol.lote_id) || {}; const c = Store.campo(l.campo_id) || {}; return { lb, ol, o, l, c }; })
-      .filter(r => r.o.id).sort((a, b) => (b.o.numero - a.o.numero) || ((a.o.alterna ? 1 : 0) - (b.o.alterna ? 1 : 0)) || String(a.l.nombre).localeCompare(String(b.l.nombre), undefined, { numeric: true }));
+      .filter(r => r.o.id).sort((a, b) => (b.o.numero - a.o.numero) || ((a.o.alterna ? 1 : 0) - (b.o.alterna ? 1 : 0)) || String(a.l.nombre).localeCompare(String(b.l.nombre), undefined, { numeric: true }) || String(a.lb.orden_lote_id).localeCompare(String(b.lb.orden_lote_id)) || nomAp(a).localeCompare(nomAp(b)) || String(a.lb.factura || '').localeCompare(String(b.lb.factura || ''), undefined, { numeric: true }) || String(a.lb.id).localeCompare(String(b.lb.id)));
   },
+  // líneas de un mismo lote de una orden: normalmente una; más de una si las hectáreas se dividieron en dos CUIT / facturas
+  partes(lb) { return S.labores.filter(x => x.orden_lote_id === lb.orden_lote_id); },
+  hasDe(lb) { return num(lb.has_reales ?? (S.orden_lotes.find(x => x.id === lb.orden_lote_id) || {}).has); },
   render(m) {
     let rows = this.rows(); const f = this.filtro;
     const total = sum(rows, r => r.lb.monto_usd), pend = rows.filter(r => !r.lb.factura).length;
@@ -1300,7 +1304,7 @@ Tabs.labores = {
       <div class="kpi"><div class="l">Sin facturar</div><div class="v ${pend ? 'neg' : 'pos'}">${pend}</div><div class="s">líneas pendientes</div></div>
       ${APORTANTES.map(a => `<div class="kpi"><div class="l">${esc(a.id)}</div><div class="v">${usd(sum(S.labores.filter(l => l.aportante === a.id), l => l.monto_usd))}</div></div>`).join('')}</div>
     ${this.renderCuentaCorriente()}
-    <div class="note info">Cada lote de cada orden aparece como una línea. Completá <b>aplicador real, has aplicadas, precio/ha, tipo de cambio, factura y quién la paga</b>. El monto en USD se calcula (has × precio ÷ TC) o se puede escribir directo. Con “→ toda la orden” copiás precio, TC, factura y aportante al resto de los lotes de esa orden.</div>
+    <div class="note info">Cada lote de cada orden aparece como una línea. Completá <b>aplicador real, has aplicadas, precio/ha, tipo de cambio, factura y quién la paga</b>. El monto en USD se calcula (has × precio ÷ TC) o se puede escribir directo. Con “→ toda la orden” copiás precio, TC, factura y aportante al resto de los lotes de esa orden. Si la labor se factura en <b>dos CUIT</b>, usá “÷ dividir” para repartir las hectáreas: cada parte lleva su aplicador, factura y quién la paga.</div>
     <div class="card"><h2>Labores <span class="spacer"></span>
       <select style="width:auto" onchange="Tabs.labores.filtro.estado=this.value;App.render()">${opts(['todas', 'pendientes', 'facturadas'], f.estado)}</select>
       <select style="width:auto" onchange="Tabs.labores.filtro.campo=this.value;App.render()">${opts(S.campos, f.campo, c => c.nombre, c => c.id, 'Todos los campos')}</select></h2>
@@ -1308,15 +1312,103 @@ Tabs.labores = {
       ${rows.map(r => { const lb = r.lb; const lock = this.fijada(lb); return `<tr id="lb-${lb.id}" class="${lock ? 'lb-lock' : ''}" ${lock ? `onclick="Tabs.labores.abrirDeLabor('${lb.id}')" title="Factura fijada: clic para abrirla"` : ''} style="${lock ? 'background:#f1f6f1' : lb.factura ? '' : 'background:#fffdf7'}"><td><b>${otLabel(r.o)}</b>${lock ? ' 🔒' : ''}</td><td><input type="date" style="width:130px" value="${lb.fecha || r.o.fecha || ''}" onchange="Tabs.labores.set('${lb.id}','fecha',this.value)"></td>
         <td class="nowrap">${esc(r.c.nombre)} · <b>L ${esc(r.l.nombre)}</b> ${r.c.participa && r.l.participa ? '' : '<span class="tag bad">no soc.</span>'}</td><td class="small">${esc(r.o.tipo_labor)}</td>
         <td><select onchange="Tabs.labores.contratista('${lb.id}',this)">${opts(S.contratistas, lb.contratista_id, c => c.nombre, c => c.id, '—')}<option value="__nuevo">+ Agregar contratista…</option></select></td>
-        <td class="num">${fmt(r.ol.has, 1)}</td><td class="num"><input type="number" step="0.1" value="${lb.has_reales ?? r.ol.has}" onchange="Tabs.labores.set('${lb.id}','has_reales',num(this.value))"></td>
+        <td class="num">${fmt(r.ol.has, 1)}${this.tagParte(lb, r.ol)}</td><td class="num"><input type="number" step="0.1" value="${lb.has_reales ?? r.ol.has}" onchange="Tabs.labores.set('${lb.id}','has_reales',num(this.value))"></td>
         <td class="num"><input type="number" step="0.01" value="${lb.precio_ha_ars ?? ''}" onchange="Tabs.labores.set('${lb.id}','precio_ha_ars',num(this.value))"></td>
         <td class="num"><input type="number" step="0.01" value="${lb.tc ?? ''}" placeholder="${this.tcSugerido(lb.fecha || r.o.fecha) || ''}" onchange="Tabs.labores.set('${lb.id}','tc',num(this.value))"></td>
         <td class="num"><input type="number" step="0.01" value="${lb.monto_usd != null ? Number(lb.monto_usd).toFixed(2) : ''}" onchange="Tabs.labores.set('${lb.id}','monto_usd',num(this.value))"></td>
         <td><input type="text" style="width:110px" value="${esc(lb.factura || '')}" placeholder="N° factura" onchange="Tabs.labores.set('${lb.id}','factura',this.value)"></td>
         <td><select onchange="Tabs.labores.set('${lb.id}','aportante',this.value)">${optsAp(lb.aportante, '—')}</select></td>
         <td><input type="text" style="width:120px" value="${esc(lb.obs || '')}" onchange="Tabs.labores.set('${lb.id}','obs',this.value)"></td>
-        <td class="actions">${lock ? '<span class="muted small">fijada</span>' : `<button class="btn xs" title="Copiar precio, TC, factura, aportante y aplicador a todos los lotes de la orden" onclick="Tabs.labores.aplicarOrden('${lb.id}')">→ toda la orden</button>`}</td></tr>`; }).join('') || '<tr><td colspan="14" class="muted">No hay labores. Se generan automáticamente al crear órdenes de trabajo.</td></tr>'}
+        <td class="actions">${lock ? '<span class="muted small">fijada</span>' : `<button class="btn xs" title="Copiar precio, TC, factura, aportante y aplicador a todos los lotes de la orden" onclick="Tabs.labores.aplicarOrden('${lb.id}')">→ toda la orden</button><br><button class="btn xs" style="margin-top:3px" title="Repartir las hectáreas en dos CUIT / facturas" onclick="Tabs.labores.dividir('${lb.id}')">÷ dividir</button>${this.partes(lb).length > 1 ? ` <button class="btn xs danger" title="Quitar esta parte y devolver sus hectáreas a la otra" onclick="Tabs.labores.unir('${lb.id}')">✕</button>` : ''}`}</td></tr>`; }).join('') || '<tr><td colspan="14" class="muted">No hay labores. Se generan automáticamente al crear órdenes de trabajo.</td></tr>'}
       </tbody><tfoot><tr><td colspan="6">Total</td><td class="num">${fmt(sum(rows, r => r.lb.has_reales ?? r.ol.has), 1)}</td><td></td><td></td><td class="num">${fmt(sum(rows, r => r.lb.monto_usd))}</td><td colspan="4"></td></tr></tfoot></table></div></div>`;
+  },
+  /* ---- dividir las hectáreas de una labor en dos CUIT / facturas: cada parte es una línea más del mismo lote ---- */
+  tagParte(lb, ol) {
+    const ps = this.partes(lb); if (ps.length < 2) return '';
+    const t = sum(ps, x => this.hasDe(x)), ok = Math.abs(t - num(ol.has)) < 0.05;
+    return `<div class="small ${ok ? 'muted' : 'neg'}" title="Las ${ps.length} partes suman ${fmt(t, 2)} ha">dividida en ${ps.length}${ok ? '' : `<br>suman ${fmt(t, 1)}`}</div>`;
+  },
+  montoDe(lb, has) { return num(lb.precio_ha_ars) && num(lb.tc) ? Math.round(has * num(lb.precio_ha_ars) / num(lb.tc) * 100) / 100 : null; },
+  // líneas que se dividen: la elegida o, con el tilde, también los otros lotes de la orden que siguen enteros y sin candado
+  divLineas(id, toda) {
+    const src = S.labores.find(x => x.id === id); if (!src) return [];
+    return [src].concat(toda ? S.labores.filter(x => x.orden_id === src.orden_id && x.id !== id && this.partes(x).length === 1 && !this.fijada(x) && this.hasDe(x) > 0) : []);
+  },
+  dividir(id) {
+    const lb = S.labores.find(x => x.id === id); if (!lb) return;
+    if (this.fijada(lb)) return UI.toast('La factura está fijada: abrila para editar', true);
+    const h = this.hasDe(lb); if (h <= 0) return UI.toast('Cargá primero las hectáreas de la labor', true);
+    const ol = S.orden_lotes.find(x => x.id === lb.orden_lote_id) || {}, o = Store.orden(lb.orden_id) || {};
+    const todas = this.partes(lb).length === 1 ? this.divLineas(id, true) : [lb]; const a = Math.round(h / 2 * 100) / 100;
+    const col = (n, has, x) => `<div style="flex:1;min-width:240px"><h4 style="margin:0 0 6px">Parte ${n}</h4>
+      <label class="f">Hectáreas</label><input type="number" step="0.01" min="0" id="dv-has${n}" value="${has}" oninput="Tabs.labores.divCalc(${n})">
+      <label class="f" style="margin-top:8px">Aplicador / CUIT que factura</label><select id="dv-ct${n}" onchange="Tabs.labores.divContratista(this)">${opts(S.contratistas, x.contratista_id, c => c.nombre, c => c.id, '—')}<option value="__nuevo">+ Agregar contratista…</option></select>
+      <label class="f" style="margin-top:8px">N° factura</label><input type="text" id="dv-fac${n}" value="${esc(x.factura || '')}">
+      <label class="f" style="margin-top:8px">Paga</label><select id="dv-ap${n}">${optsAp(x.aportante, '—')}</select></div>`;
+    UI.modal(`<h3>Dividir hectáreas · OT ${otLabel(o)} · ${esc(Store.loteNombre(ol.lote_id))}</h3>
+      <p class="muted small">${esc(o.tipo_labor || '')} · <b id="dv-tot">${fmt(h, 2)}</b> ha a repartir. Al cambiar una parte, la otra se completa sola. El precio y el TC se copian a las dos.</p>
+      ${todas.length > 1 ? `<label style="display:flex;gap:6px;align-items:center;margin:10px 0"><input type="checkbox" id="dv-toda" style="width:auto" onchange="Tabs.labores.divToda()"> Dividir toda la orden en la misma proporción (${todas.length} lotes · ${fmt(sum(todas, x => this.hasDe(x)), 2)} ha)</label>` : ''}
+      <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:10px">${col(1, a, lb)}${col(2, +(h - a).toFixed(2), { contratista_id: lb.contratista_id, aportante: lb.aportante })}</div>
+      <div class="foot"><button class="btn" onclick="UI.closeModal()">Cancelar</button><button class="btn primary" id="dv-ok" onclick="Tabs.labores.dividirGuardar('${id}')">Dividir</button></div>`);
+    this._div = { id, total: h };
+  },
+  divCalc(n) { const v = num(UI.val('dv-has' + n)); document.getElementById('dv-has' + (n === 1 ? 2 : 1)).value = +(this._div.total - v).toFixed(2); },
+  divToda() {
+    const d = this._div, antes = d.total, p = antes ? num(UI.val('dv-has1')) / antes : 0.5;
+    d.total = +sum(this.divLineas(d.id, UI.val('dv-toda')), x => this.hasDe(x)).toFixed(2);
+    document.getElementById('dv-tot').textContent = fmt(d.total, 2); document.getElementById('dv-has1').value = +(d.total * p).toFixed(2); this.divCalc(1);
+  },
+  async divContratista(sel) {
+    if (sel.value !== '__nuevo') return;
+    sel.value = ''; const n = prompt('Nombre del nuevo contratista / CUIT:'); if (!n || !n.trim()) return;
+    await UI.run(async () => { const c = await DB.insert('contratistas', { nombre: n.trim().toUpperCase(), activo: true }); S.contratistas.push(c); S.contratistas.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      ['dv-ct1', 'dv-ct2'].forEach(k => { const e = document.getElementById(k); if (e) e.insertBefore(new Option(c.nombre, c.id), e.lastElementChild); }); sel.value = c.id; }, 'Contratista agregado');
+  },
+  async dividirGuardar(id) {
+    const lineas = this.divLineas(id, UI.val('dv-toda')); const total = sum(lineas, x => this.hasDe(x)); const h1 = num(UI.val('dv-has1')), h2 = num(UI.val('dv-has2'));
+    if (h1 <= 0 || h2 <= 0) return UI.toast('Las dos partes tienen que tener hectáreas', true);
+    if (Math.abs(h1 + h2 - total) > 0.011) return UI.toast(`Las partes suman ${fmt(h1 + h2, 2)} ha y hay ${fmt(total, 2)} para repartir`, true);
+    const campos = n => ({ contratista_id: UI.val('dv-ct' + n) || null, factura: String(UI.val('dv-fac' + n) || '').trim() || null, aportante: UI.val('dv-ap' + n) || null });
+    const p1 = campos(1), p2 = campos(2);
+    // una factura con candado no puede sumar hectáreas sin abrirse
+    const fij = [p1, p2].find(p => this.fijada(p)); if (fij) return UI.toast(`La factura ${fij.factura} está fijada: abrila primero`, true);
+    let resto = h2; const plan = lineas.map((lb, i) => { const h = this.hasDe(lb); const b = +(i === lineas.length - 1 ? resto : h * h2 / total).toFixed(2); resto = +(resto - b).toFixed(2); return { lb, h, a: +(h - b).toFixed(2), b }; });
+    if (plan.some(x => x.a <= 0 || x.b <= 0)) return UI.toast('Con ese reparto algún lote queda sin hectáreas en una de las partes', true);
+    const btn = document.getElementById('dv-ok'); btn.disabled = true;
+    await UI.run(async () => {
+      try {
+        for (const { lb, h, a, b } of plan) {
+          // sin precio o TC, el monto en USD escrito a mano se reparte por hectáreas
+          const usdB = this.montoDe(lb, b) ?? (lb.monto_usd == null ? null : Math.round(num(lb.monto_usd) * b / h * 100) / 100);
+          const usdA = this.montoDe(lb, a) ?? (lb.monto_usd == null ? null : Math.round((num(lb.monto_usd) - usdB) * 100) / 100);
+          const nueva = await DB.insert('labores', { campania_id: lb.campania_id, orden_id: lb.orden_id, orden_lote_id: lb.orden_lote_id, fecha: lb.fecha, precio_ha_ars: lb.precio_ha_ars, tc: lb.tc, obs: lb.obs, ...p2, has_reales: b, monto_usd: usdB });
+          try { await DB.update('labores', lb.id, { ...p1, has_reales: a, monto_usd: usdA }); } catch (e) { await DB.remove('labores', nueva.id); throw e; }
+        }
+        UI.closeModal(); UI.toast(plan.length > 1 ? `Orden dividida (${plan.length} lotes)` : 'Hectáreas divididas');
+      } finally { btn.disabled = false; S.labores = await DB.select('labores', { campania_id: S.campania.id }); Store.aplicarPermisos(); App.render(); }
+    });
+  },
+  // quita una parte y le devuelve las hectáreas a la otra
+  async unir(id) {
+    const lb = S.labores.find(x => x.id === id); if (!lb) return; const otras = this.partes(lb).filter(x => x.id !== id); if (!otras.length) return;
+    if (this.fijada(lb)) return UI.toast('La factura está fijada: abrila para editar', true);
+    const dest = otras.find(x => !this.fijada(x)); if (!dest) return UI.toast('La otra parte está en una factura fijada: abrila primero', true);
+    const nom = x => `${(Store.contratista(x.contratista_id) || {}).nombre || 'sin aplicador'}, factura ${x.factura || 'sin N°'}`; const has = +(this.hasDe(dest) + this.hasDe(lb)).toFixed(2);
+    if (!confirm(`¿Quitar esta parte (${fmt(this.hasDe(lb), 2)} ha · ${nom(lb)})?\n\nSus hectáreas pasan a la otra parte (${nom(dest)}), que queda con ${fmt(has, 2)} ha.`)) return;
+    await UI.run(async () => {
+      const antes = { has_reales: dest.has_reales, monto_usd: dest.monto_usd };
+      const monto = this.montoDe(dest, has) ?? (dest.monto_usd == null && lb.monto_usd == null ? null : Math.round((num(dest.monto_usd) + num(lb.monto_usd)) * 100) / 100);
+      const patch = { has_reales: has, monto_usd: monto }; await DB.update('labores', dest.id, patch);
+      try { await DB.remove('labores', id); } catch (e) { await DB.update('labores', dest.id, antes); throw e; }
+      Object.assign(dest, patch); S.labores = S.labores.filter(x => x.id !== id); App.render();
+    }, 'Parte quitada');
+  },
+  // ¿lb es, en su lote, la misma parte que src en el suyo? (por aplicador o, si es el mismo en las dos partes, por quién paga)
+  mismaParte(src, lb) {
+    if (src.orden_lote_id === lb.orden_lote_id) return false;
+    const A = this.partes(src), B = this.partes(lb); if (A.length === 1 && B.length === 1) return true; if (A.length !== B.length) return false;
+    const distintos = (ps, k) => ps.every(x => x[k]) && new Set(ps.map(x => x[k])).size === ps.length;
+    const k = ['contratista_id', 'aportante'].find(c => distintos(A, c) && distintos(B, c)); return !!k && src[k] === lb[k];
   },
   /* resumen tipo cuenta corriente: una fila por factura (aplicador + N° factura) */
   facKey(lb) { return (lb.contratista_id || '') + '|' + String(lb.factura || '').trim(); },
@@ -1385,13 +1477,14 @@ Tabs.labores = {
   async aplicarOrden(id) {
     const src = S.labores.find(x => x.id === id); const sib = S.labores.filter(x => x.orden_id === src.orden_id && x.id !== id);
     if (!sib.length) return UI.toast('La orden tiene un solo lote');
+    const iguales = new Set(sib.filter(x => this.mismaParte(src, x)).map(x => x.id)), otras = sib.length - iguales.size;
     if (sib.some(x => this.fijada(x))) return UI.toast('Hay lotes de esta orden en una factura fijada: abrila primero', true);
     const o = Store.orden(src.orden_id) || {};
-    if (!confirm(`¿Estás seguro? Se van a copiar precio ($ ${fmt(src.precio_ha_ars, 2)}/ha), TC, factura (${src.factura || 'sin N°'}), aplicador y quién paga a los otros ${sib.length} lote(s) de la OT ${otLabel(o)}, pisando lo que tengan cargado.`)) return;
+    if (!confirm(`¿Estás seguro? Se van a copiar precio ($ ${fmt(src.precio_ha_ars, 2)}/ha), TC, factura (${src.factura || 'sin N°'}), aplicador y quién paga ${otras ? `a ${iguales.size} línea(s) de la OT ${otLabel(o)}. A las otras ${otras}, que son de lotes divididos en dos CUIT, sólo se les copia precio, TC y fecha` : `a los otros ${sib.length} lote(s) de la OT ${otLabel(o)}`}, pisando lo que tengan cargado.`)) return;
     await UI.run(async () => {
-      for (const lb of sib) { const patch = { precio_ha_ars: src.precio_ha_ars, tc: src.tc, factura: src.factura, aportante: src.aportante, contratista_id: src.contratista_id, fecha: src.fecha }; if (num(src.precio_ha_ars) && num(src.tc)) patch.monto_usd = Math.round(num(lb.has_reales) * num(src.precio_ha_ars) / num(src.tc) * 100) / 100; Object.assign(lb, patch); await DB.update('labores', lb.id, patch); }
+      for (const lb of sib) { const patch = { precio_ha_ars: src.precio_ha_ars, tc: src.tc, fecha: src.fecha }; if (iguales.has(lb.id)) Object.assign(patch, { factura: src.factura, aportante: src.aportante, contratista_id: src.contratista_id }); if (num(src.precio_ha_ars) && num(src.tc)) patch.monto_usd = Math.round(num(lb.has_reales) * num(src.precio_ha_ars) / num(src.tc) * 100) / 100; Object.assign(lb, patch); await DB.update('labores', lb.id, patch); }
       App.render();
-    }, `Aplicado a ${sib.length} lote(s) de la orden`);
+    }, `Aplicado a ${sib.length} ${otras ? 'línea' : 'lote'}(s) de la orden`);
   },
 };
 </script>
@@ -1896,7 +1989,7 @@ Tabs.dashboard = {
   /* estado de siembra por campo y cultivo: OT de siembra cargada = en proceso; labor de siembra facturada = sembrado */
   renderSiembra() {
     const esSiembra = o => /SIEMBRA/i.test(o.tipo_labor || ''); const porLote = {};
-    S.ordenes.filter(esSiembra).forEach(o => S.orden_lotes.filter(x => x.orden_id === o.id).forEach(ol => { const lb = S.labores.find(l => l.orden_lote_id === ol.id) || {}; const x = porLote[ol.lote_id] = porLote[ol.lote_id] || { ot: 0, fac: 0, ots: new Set(), facs: new Set() }; const has = num(lb.has_reales ?? ol.has); x.ot += has; x.ots.add(otLabel(o)); if (lb.factura) { x.fac += has; x.facs.add(String(lb.factura)); } }));
+    S.ordenes.filter(esSiembra).forEach(o => S.orden_lotes.filter(x => x.orden_id === o.id).forEach(ol => { const lbs = S.labores.filter(l => l.orden_lote_id === ol.id); const x = porLote[ol.lote_id] = porLote[ol.lote_id] || { ot: 0, fac: 0, ots: new Set(), facs: new Set() }; x.ots.add(otLabel(o)); (lbs.length ? lbs : [{}]).forEach(lb => { const has = num(lb.has_reales ?? ol.has); x.ot += has; if (lb.factura) { x.fac += has; x.facs.add(String(lb.factura)); } }); }));
     const filas = [];
     S.campos.forEach(c => { const lotes = Store.lotesDe(c.id); [...new Set(lotes.map(l => l.cultivo))].forEach(cult => { const ls = lotes.filter(l => l.cultivo === cult); const has = sum(ls, l => l.has); if (!has) return;
       let ot = 0, fac = 0; const ots = new Set(), facs = new Set(); const det = ls.map(l => { const x = porLote[l.id] || { ot: 0, fac: 0, ots: new Set(), facs: new Set() }; const o1 = Math.min(num(l.has), x.ot), f1 = Math.min(num(l.has), x.fac); ot += o1; fac += f1; x.ots.forEach(v => ots.add(v)); x.facs.forEach(v => facs.add(v)); return { l, ot: o1, fac: f1 }; });
@@ -2120,7 +2213,7 @@ const Exportar = {
     });
     add('OTS', otRows, [11, 7, 16, 8, 10, 22, 22, 8, 28, 9, 12, 11, 8, 11, 11, 14, 18, 12, 30, 20, 30]);
     // 4. Labores
-    add('LABORES', S.labores.map(lb => { const ol = S.orden_lotes.find(x => x.id === lb.orden_lote_id) || {}; const o = Store.orden(lb.orden_id) || {}; const l = Store.lote(ol.lote_id) || {}; return { FECHA: lb.fecha || o.fecha || '', 'NRO OT': otLabel(o), CAMPO: cn(l.campo_id), CULTIVO: l.cultivo || '', LOTE: l.nombre || '', 'TIPO DE OT': o.tipo_labor || '', RESPONSABLE: ctN(lb.contratista_id), 'HAS OT': r2(ol.has), 'HAS REALES': r2(lb.has_reales), '$/HA': r2(lb.precio_ha_ars), TC: r2(lb.tc), 'MONTO USD': r2(lb.monto_usd), FACTURA: lb.factura || '', 'SOCIO QUE PAGA': lb.aportante || 'SIN ASIGNAR', OBS: lb.obs || '' }; }), [11, 7, 16, 8, 10, 22, 22, 8, 10, 10, 8, 11, 10, 14, 30]);
+    add('LABORES', S.labores.map(lb => { const ol = S.orden_lotes.find(x => x.id === lb.orden_lote_id) || {}; const o = Store.orden(lb.orden_id) || {}; const l = Store.lote(ol.lote_id) || {}; return { FECHA: lb.fecha || o.fecha || '', 'NRO OT': otLabel(o), CAMPO: cn(l.campo_id), CULTIVO: l.cultivo || '', LOTE: l.nombre || '', 'TIPO DE OT': o.tipo_labor || '', RESPONSABLE: ctN(lb.contratista_id), 'HAS OT': S.labores.find(x => x.orden_lote_id === lb.orden_lote_id) === lb ? r2(ol.has) : '', 'HAS REALES': r2(lb.has_reales), '$/HA': r2(lb.precio_ha_ars), TC: r2(lb.tc), 'MONTO USD': r2(lb.monto_usd), FACTURA: lb.factura || '', 'SOCIO QUE PAGA': lb.aportante || 'SIN ASIGNAR', OBS: lb.obs || '' }; }), [11, 7, 16, 8, 10, 22, 22, 8, 10, 10, 8, 11, 10, 14, 30]);
     // 5. Stock
     add('MOVIMIENTOS STOCK', S.movimientos_stock.slice().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')).map(m => { const sal = m.tipo === 'salida'; const c = sal ? Calc.costoSalida(m) : null; const u = sal ? Tabs.stock.salidaUso(m) : Tabs.stock.remitoUso(m); const px = sal ? c.precio_prom : num(m.precio_usd); const aps = sal ? [...new Set(c.partes.map(p => p.aportante).filter(Boolean))].join('+') : (m.aportante || ''); return { FECHA: m.fecha || '', TIPO: m.tipo, 'NRO REMITO': m.remito || '', PROVEEDOR: m.proveedor || '', PRODUCTO: inN(m.insumo_id), CANTIDAD: r2(m.cantidad), UNIDAD: (Store.insumo(m.insumo_id) || {}).unidad || '', 'PRECIO USD/UN': px ? r2(px) : '', 'IMPORTE USD': px ? r2(Math.abs(m.cantidad) * px) : '', DEPOSITO: cn(m.campo_id), 'SOCIO QUE APORTA': aps || 'SIN ASIGNAR', 'NRO OT': m.orden_id ? otLabel(Store.orden(m.orden_id)) : '', 'REMITOS MATCHEADOS': sal ? c.partes.filter(p => p.remito).map(p => `${r2(p.cantidad)} rem.${p.remito.remito || 's/n'}`).join(' · ') : '', 'SIN MATCH': sal ? r2(u.pendiente) : r2(u.restante), FACTURA: m.factura || '', ESTADO: sal ? (u.pendiente > 1e-6 ? 'PENDIENTE MATCH' : (c.estimado ? 'S/PRECIO' : 'OK')) : (num(m.precio_usd) > 0 ? 'OK' : 'S/PRECIO'), OBS: m.obs || '' }; }), [11, 9, 11, 18, 28, 10, 8, 12, 12, 16, 16, 7, 30, 10, 10, 14, 40]);
     add('MATCHES OT-REMITO', S.matches.map(x => { const sal = S.movimientos_stock.find(m => m.id === x.salida_mov_id) || {}, r = S.movimientos_stock.find(m => m.id === x.remito_mov_id) || {}; return { 'NRO OT': sal.orden_id ? otLabel(Store.orden(sal.orden_id)) : '', 'FECHA OT': sal.fecha || '', PRODUCTO: inN(sal.insumo_id), CANTIDAD: r2(x.cantidad), 'NRO REMITO': r.remito || '', 'FECHA REMITO': r.fecha || '', DEPOSITO: cn(r.campo_id), APORTANTE: r.aportante || 'SIN ASIGNAR', 'PRECIO USD': r2(r.precio_usd), 'IMPORTE USD': num(r.precio_usd) ? r2(x.cantidad * r.precio_usd) : '', FACTURA: r.factura || '' }; }), [7, 11, 28, 10, 11, 11, 16, 10, 11, 12, 10]);
